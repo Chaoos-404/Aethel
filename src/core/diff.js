@@ -1,6 +1,7 @@
 import { isWorkspaceType } from "./drive-api.js";
 import { loadIgnoreRules } from "./ignore.js";
 import { loadPackManifest } from "./config.js";
+import { partitionRepresentable } from "./local-names.js";
 
 export const ChangeType = Object.freeze({
   REMOTE_ADDED: "remote_added",
@@ -171,10 +172,12 @@ export function changesWithLocalAuthority(
   ).values()];
 }
 
-function buildDiffResult(changes, packChanges = []) {
+function buildDiffResult(changes, packChanges = [], skippedNames = []) {
   return {
     changes,
     packChanges,
+    // Drive items whose names this machine cannot store; never synced here.
+    skippedNames,
     get remoteChanges() {
       return this.changes.filter((change) =>
         change.changeType.startsWith("remote")
@@ -876,13 +879,20 @@ function sameDescendantFileHashes(descendants, candidate, localFileEntries) {
   );
 }
 
-export function computeDiff(snapshot, remoteFiles, localFiles, { root, respectIgnore = true } = {}) {
+export function computeDiff(snapshot, remoteFiles, localFiles, { root, respectIgnore = true, platform = process.platform } = {}) {
   const ignoreRules = root && respectIgnore ? loadIgnoreRules(root) : null;
 
   // Pre-filter remote files by ignore rules
   if (ignoreRules) {
     remoteFiles = remoteFiles.filter((f) => !ignoreRules.ignores(f.path));
   }
+
+  // A name this machine cannot store (`a?b.json` on Windows) can never be
+  // downloaded and has no local counterpart to compare. Treat it as absent from
+  // this device, and report it, instead of staging a download that fails on
+  // every sync.
+  const { kept: storableRemoteFiles, skipped: skippedNames } = partitionRepresentable(remoteFiles, platform);
+  remoteFiles = storableRemoteFiles;
 
   // Handle new localFiles format with .files and .packedDirs
   const localFilesData = filterLocalFilesByIgnore(localFiles?.files ?? localFiles, ignoreRules);
@@ -1814,6 +1824,7 @@ export function computeDiff(snapshot, remoteFiles, localFiles, { root, respectIg
         promoteRenameDeleteConflicts(changes, snapshotFiles, remoteFiles, localFilesData)
       )
     ),
-    packChanges
+    packChanges,
+    skippedNames
   );
 }

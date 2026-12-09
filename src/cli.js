@@ -21,6 +21,7 @@ import {
 } from "./core/change-summary.js";
 import { remoteCacheEnabledByDefault } from "./core/sync-cache-policy.js";
 import { logEvent, withRunLog } from "./core/logger.js";
+import { partitionRepresentable } from "./core/local-names.js";
 import { describeActiveSync, readWorkspaceLock } from "./core/workspace-lock.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -297,6 +298,20 @@ function printChangeSummaryEntry(entry) {
   console.log(`  ${entry.shortStatus} ${entry.path}  (${entry.description})`);
 }
 
+/**
+ * Drive items this system cannot store (e.g. `a?b.json` on Windows). They are
+ * left out of every sync, so say so once instead of failing on each run.
+ */
+function printSkippedNames(skipped, { detail = false, heading = "Not synced on this system" } = {}) {
+  if (!skipped?.length) return;
+  console.log(`\n${heading} (${skipped.length}): the name cannot be stored here`);
+  const shown = detail ? skipped : skipped.slice(0, 5);
+  for (const item of shown) console.log(`  ${item.path}  (${item.reason})`);
+  if (shown.length < skipped.length) {
+    console.log(`  ... and ${skipped.length - shown.length} more (use --detail to list all)`);
+  }
+}
+
 function printChangeSummaryEntries(changes, options = {}) {
   for (const entry of summarizeChanges(changes, options)) {
     printChangeSummaryEntry(entry);
@@ -439,7 +454,10 @@ async function handleClone(remote, directory, options) {
     return;
   }
 
-  const count = repo.stageRemoteFilesForDownload(remoteState.files);
+  const { kept: storableRemoteFiles, skipped: unstorableRemoteFiles } =
+    partitionRepresentable(remoteState.files);
+  printSkippedNames(unstorableRemoteFiles, { detail: options.detail, heading: "Skipped" });
+  const count = repo.stageRemoteFilesForDownload(storableRemoteFiles);
   console.log(`Staged ${count} remote item(s). Checking out files...`);
   await handleCommit({ ...options, message: options.message || "clone" }, {
     repo,
@@ -720,6 +738,7 @@ async function handleStatus(options) {
 
   if (diff.isClean && staged.length === 0 && !hasPackChanges) {
     console.log("Everything up to date.");
+    if (!options.short) printSkippedNames(diff.skippedNames, { detail: options.detail });
     return;
   }
 
@@ -764,6 +783,8 @@ async function handleStatus(options) {
     console.log(`\nConflicts (${unstagedConflicts.length}):`);
     printChangeSummaryEntries(unstagedConflicts, { detail: options.detail });
   }
+
+  printSkippedNames(diff.skippedNames, { detail: options.detail });
 
   // Display pack changes
   const pendingPacks = diff.pendingPackChanges || [];
@@ -932,6 +953,7 @@ async function handleCommit(options, { repo: existingRepo } = {}) {
   }
   bar.done(`${result.errors.length ? "Commit incomplete" : "Commit complete"}: ${result.summary}`);
   if (result.baselineSaved) console.log("Snapshot saved for completed operations.");
+  printSkippedNames(result.skipped, { detail: options.detail, heading: "Skipped" });
   if (result.errors.length) {
     for (const error of result.errors) console.log(`  ERROR: ${error}`);
     console.log("Failed operations remain staged for retry.");
@@ -1041,7 +1063,11 @@ async function handlePull(paths, options) {
   });
 
   if (options.all) {
-    let remoteFiles = remoteState.files;
+    // A full pull stages the whole Drive listing; leave out what this system
+    // cannot store rather than stage downloads that can never succeed.
+    const { kept: storableRemoteFiles, skipped: unstorableRemoteFiles } =
+      partitionRepresentable(remoteState.files);
+    let remoteFiles = storableRemoteFiles;
     let remoteDeletions = diff.changes.filter(
       (change) => change.changeType === ChangeType.REMOTE_DELETED
     );
@@ -1098,6 +1124,7 @@ async function handlePull(paths, options) {
     // downloads are refused and reported. `--force` is the choice to replace
     // them; it records the local state it was made against, so an edit made
     // after this point, while the transfers run, is still not overwritten.
+    printSkippedNames(unstorableRemoteFiles, { detail: options.detail });
     const count = repo.stageFullRemotePull(
       remoteFiles,
       remoteDeletions,

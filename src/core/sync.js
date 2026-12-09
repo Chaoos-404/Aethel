@@ -14,6 +14,7 @@ import { md5Local, scanLocal } from "./snapshot.js";
 import { logEvent, withRunLog } from "./logger.js";
 import { openExecutionJournal, operationKey } from "./execution-journal.js";
 import { withWorkspaceLock } from "./workspace-lock.js";
+import { unrepresentableNameReason } from "./local-names.js";
 
 function readPositiveIntEnv(name, fallback) {
   const rawValue = Number.parseInt(process.env[name] || "", 10);
@@ -105,6 +106,8 @@ export class CommitResult {
     this.packsPushed = 0;
     this.packsPulled = 0;
     this.errors = [];
+    // Staged entries whose name this machine cannot store: dropped, not failed.
+    this.skipped = [];
   }
 
   get total() {
@@ -146,6 +149,9 @@ export class CommitResult {
     }
     if (this.deletedRemote) {
       parts.push(`${this.deletedRemote} deleted on Drive`);
+    }
+    if (this.skipped.length) {
+      parts.push(`${this.skipped.length} skipped (name not valid on this system)`);
     }
     if (this.errors.length) {
       parts.push(`${this.errors.length} errors`);
@@ -769,7 +775,18 @@ async function executeStagedOperations(drive, root, progress) {
   const journal = openExecutionJournal(root);
   journal.assertRecoverable();
   const previouslyCompleted = new Set(journal.completed().map(op => operationKey(op.original)));
-  const staged = (index.staged || []).filter(entry => !previouslyCompleted.has(operationKey(entry)));
+  // A download or move to a name this machine cannot store can never succeed.
+  // Drop it instead of failing and re-staging it on every sync.
+  const unstorable = [];
+  const staged = (index.staged || [])
+    .filter(entry => !previouslyCompleted.has(operationKey(entry)))
+    .filter(entry => {
+      if (entry.action !== "download" && entry.action !== "move_local") return true;
+      const reason = unrepresentableNameReason(entry.localPath || entry.path);
+      if (!reason) return true;
+      unstorable.push({ path: entry.path, reason });
+      return false;
+    });
   logEvent("info", "sync.started", { operations: staged.length });
   const operationIds = new Map(staged.map(entry => [entry, journal.newId()]));
   const originals = new Map(staged.map(entry => [entry, structuredClone(entry)]));
@@ -785,6 +802,7 @@ async function executeStagedOperations(drive, root, progress) {
   const snapshot = readLatestSnapshot(root);
   const driveFolderId = config.drive_folder_id || null;
   const result = new CommitResult();
+  result.skipped = unstorable;
   const transferContext = createTransferContext(staged);
 
   // Local deletes can run fully in parallel — no API rate limits.
