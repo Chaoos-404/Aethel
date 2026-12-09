@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.4.2 (2026-12-09)
+
+- Skip Drive items whose names Windows cannot store instead of failing on every sync, report them in status and commit, and stop offering a folder as a new local addition when Drive holds it only through ignored or skipped files
+
 ## 1.4.1 (2026-10-10)
 
 - Record folders emptied by a sync so deleting them locally is pushed; rename folders moved under a different parent instead of re-uploading them; retry Drive rate limits; keep sync outcomes in truncated run logs; warn from status during a sync; make aethel rm stage Drive-only empty folders
