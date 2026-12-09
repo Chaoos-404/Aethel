@@ -117,6 +117,37 @@ test("a skipped name never turns into a deletion on Drive", () => {
   assert.equal(diff.isClean, true);
 });
 
+// ── folders that Drive holds only through items left out of the sync ─────
+
+const emptyLocalFolder = (folderPath) => ({ [folderPath]: { localPath: folderPath, isFolder: true, size: 0, md5: null } });
+
+test("an empty local folder is not new when Drive holds it only through unstorable names", () => {
+  // On Windows the folder exists but cannot hold the files Drive has in it.
+  const diff = computeDiff(null, [remote("b", "captures/a?b.json")], emptyLocalFolder("captures"), { platform: "win32" });
+
+  assert.deepEqual(diff.changes, []);
+});
+
+test("an empty local folder is not new when Drive holds it only through ignored files", (t) => {
+  const root = createTempDirectory(t, "aethel-names-");
+  fs.writeFileSync(path.join(root, ".aethelignore"), "*.log\n");
+
+  const diff = computeDiff(null, [remote("l", "logs/run.log")], emptyLocalFolder("logs"), { root, platform: "linux" });
+
+  assert.deepEqual(diff.changes, []);
+});
+
+test("an empty local folder that Drive does not have at all is still a local addition", (t) => {
+  const root = createTempDirectory(t, "aethel-names-");
+  fs.writeFileSync(path.join(root, ".aethelignore"), "*.log\n");
+
+  const diff = computeDiff(null, [remote("l", "logs/run.log")], emptyLocalFolder("fresh"), { root, platform: "linux" });
+
+  assert.deepEqual(
+    diff.changes.map((change) => `${change.changeType} ${change.path}`),
+    [`${ChangeType.LOCAL_ADDED} fresh`]
+  );
+});
 // ── executor ─────────────────────────────────────────────────────────
 
 async function asWindows(fn) {

@@ -882,6 +882,8 @@ function sameDescendantFileHashes(descendants, candidate, localFileEntries) {
 export function computeDiff(snapshot, remoteFiles, localFiles, { root, respectIgnore = true, platform = process.platform } = {}) {
   const ignoreRules = root && respectIgnore ? loadIgnoreRules(root) : null;
 
+  const allRemoteFiles = remoteFiles;
+
   // Pre-filter remote files by ignore rules
   if (ignoreRules) {
     remoteFiles = remoteFiles.filter((f) => !ignoreRules.ignores(f.path));
@@ -893,6 +895,17 @@ export function computeDiff(snapshot, remoteFiles, localFiles, { root, respectIg
   // every sync.
   const { kept: storableRemoteFiles, skipped: skippedNames } = partitionRepresentable(remoteFiles, platform);
   remoteFiles = storableRemoteFiles;
+
+  // Folders that exist on Drive only through items left out above (ignored, or
+  // unstorable here). The filtered listing cannot show them, but a matching
+  // local folder is not new: re-creating it on Drive changes nothing and the
+  // folder would be offered as a local addition on every sync.
+  const keptRemote = new Set(remoteFiles);
+  const hiddenRemote = allRemoteFiles.filter((file) => !keptRemote.has(file));
+  const hiddenRemoteFolderPaths = collectFolderPaths(hiddenRemote.map((file) => file.path));
+  for (const file of hiddenRemote) {
+    if (file.isFolder) hiddenRemoteFolderPaths.add(file.path);
+  }
 
   // Handle new localFiles format with .files and .packedDirs
   const localFilesData = filterLocalFilesByIgnore(localFiles?.files ?? localFiles, ignoreRules);
@@ -1645,7 +1658,7 @@ export function computeDiff(snapshot, remoteFiles, localFiles, { root, respectIg
     );
     if (snapshotRemoteByPath.has(remoteRenameAdjustedPath)) return false;
     if (remoteByPath.has(remoteRenameAdjustedPath)) return false;
-    if (localMeta.isFolder && remoteFolderPaths.has(remoteRenameAdjustedPath)) {
+    if (localMeta.isFolder && (remoteFolderPaths.has(remoteRenameAdjustedPath) || hiddenRemoteFolderPaths.has(remoteRenameAdjustedPath))) {
       return false;
     }
 
@@ -1694,7 +1707,7 @@ export function computeDiff(snapshot, remoteFiles, localFiles, { root, respectIg
       }
 
       // Skip local folder if it already exists on Drive (as parent or explicit dir)
-      if (localMeta.isFolder && remoteFolderPaths.has(relativePath)) {
+      if (localMeta.isFolder && (remoteFolderPaths.has(relativePath) || hiddenRemoteFolderPaths.has(relativePath))) {
         continue;
       }
       // The destination of a local folder rename is handled by the staged
